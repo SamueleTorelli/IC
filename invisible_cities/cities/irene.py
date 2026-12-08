@@ -33,12 +33,12 @@ from .. dataflow.dataflow   import pipe
 from .. dataflow.dataflow   import sink
 
 from .  components import city
-from .  components import fourier_filter
+from .  components import baseline_subtractor
 from .  components import baseline_subtractor_zs
+from .  components import fiber_hg_noise_filter
 from .  components import print_every
 from .  components import collect
 from .  components import copy_mc_info
-from .. calib.calib_sensors_functions import means
 from .  components import calibrate_fibers_lg
 from .  components import calibrate_fibers_hg
 from .  components import calibrate_pmts
@@ -86,32 +86,27 @@ def irene( files_in        : OneOrManyFiles
     #### Define data transformations
 
     # Raw WaveForm to Corrected WaveForm (baseline subtraction only)
-    fiber_lg_rwf_to_bswf       = fl.map(lambda rwf: -(rwf - means(rwf[:, :n_baseline])),
+    fiber_lg_rwf_to_bswf       = fl.map(baseline_subtractor(n_baseline, exclude_value=4095),
                               args = "fiber_lg",
                               out  = "bsfiber_lg")
 
     # Raw WaveForm to Corrected WaveForm (baseline from RMS-based zero suppression)
-    fiber_hg_rwf_to_bswf       = fl.map(baseline_subtractor_zs(n_baseline, 5),
+    fiber_hg_rwf_to_bswf       = fl.map(baseline_subtractor_zs(
+                                  n_baseline,
+                                  5,
+                                  filter_fn=fiber_hg_noise_filter(fiber_samp_wid,
+                                                                 fiber_cutoff_freq_MHz)),
                               args = "fiber_hg",
                               out  = "bsfiber_hg")
 
-    # Fourier low-pass filter at 3 MHz on baseline-subtracted fiber waveforms
-    bsfiber_lg_fft_filter = fl.map(fourier_filter(fiber_samp_wid, fiber_cutoff_freq_MHz),
-                              args = "bsfiber_lg",
-                              out  = "bsffiber_lg")
-
-    bsfiber_hg_fft_filter = fl.map(fourier_filter(fiber_samp_wid, fiber_cutoff_freq_MHz),
-                              args = "bsfiber_hg",
-                              out  = "bsffiber_hg")
-
-    # Filtered WaveForm to Calibrated Corrected WaveForm
+    # Baseline-subtracted WaveForm to Calibrated Corrected WaveForm
     bswf_lg_to_cbswf      = fl.map(calibrate_fibers_lg(detector_db, run_number, n_maw_s2),
-                              args = "bsffiber_lg",
+                              args = "bsfiber_lg",
                               out  = ("cbsfiber_lg_maw", "cbsfiber_lg_sum_maw"))
 
     # Filtered WaveForm to Calibrated Corrected WaveForm
     bswf_hg_to_cbswf      = fl.map(calibrate_fibers_hg(detector_db, run_number, n_maw_s1),
-                              args = "bsffiber_hg",
+                              args = "bsfiber_hg",
                               out  = ("cbsfiber_hg_maw", "cbsfiber_hg_sum_maw"))
 
     # Find where waveform is above threshold
@@ -165,8 +160,6 @@ def irene( files_in        : OneOrManyFiles
                                     event_count_in.spy,
                                     fiber_lg_rwf_to_bswf,
                                     fiber_hg_rwf_to_bswf,
-                                    bsfiber_lg_fft_filter,
-                                    bsfiber_hg_fft_filter,
                                     bswf_lg_to_cbswf,
                                     bswf_hg_to_cbswf,
                                     fiber_lg_zero_suppress,

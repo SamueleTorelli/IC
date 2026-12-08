@@ -18,6 +18,45 @@ from .. sierpe  import waveform_generator      as wfg
 
 from .. types.symbols import BlsMode
 
+
+def test_modes_can_exclude_a_saturated_adc_value():
+    wfs = np.array([[4095, 4095, 1200, 1200, 1201],
+                    [ 900,  901,  900,  902, 4095]])
+
+    result = csf.modes(wfs, exclude_value=4095)
+
+    np.testing.assert_array_equal(result, [[1200],
+                                           [900]])
+
+
+def test_subtract_mode_and_zero_suppress_ignores_saturated_baseline_samples():
+    wfs = np.array([[1000, 1000, 1000, 1001, 4095, 990]])
+
+    result = csf.subtract_mode_and_zero_suppress(wfs,
+                                                  n_baseline=5,
+                                                  n_rms=5,
+                                                  n_pad=0,
+                                                  exclude_value=4095)
+
+    np.testing.assert_array_equal(result, [[0, 0, 0, 0, 0, 10]])
+
+
+def test_subtract_mode_filters_before_zero_suppression():
+    wfs = np.array([[1000, 1000, 1000, 1001, 990]])
+
+    def attenuate_baseline_subtracted_wfs(wfs):
+        np.testing.assert_array_equal(wfs[:, :4], [[0, 0, 0, -1]])
+        filtered = wfs.copy()
+        filtered[:, 4:] *= 0.1
+        return filtered
+
+    result = csf.subtract_mode_and_zero_suppress(
+        wfs, n_baseline=4, n_rms=5, n_pad=0,
+        filter_fn=attenuate_baseline_subtracted_wfs)
+
+    np.testing.assert_array_equal(result, np.zeros_like(wfs))
+
+
 @fixture
 def toy_sipm_signal():
     NSIPM, WL = 10, 10

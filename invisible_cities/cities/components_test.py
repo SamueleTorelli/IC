@@ -36,12 +36,40 @@ from .  components import mcsensors_from_file
 from .  components import create_timestamp
 from .  components import check_max_time
 from .  components import hits_corrector
+from .  components import remove_spectral_lines
+from .  components import lowpass_filter
 from .  components import write_city_configuration
 from .  components import copy_cities_configuration
 
 from .. dataflow   import dataflow as fl
 
 from typing import Union
+
+
+def test_remove_spectral_lines_reduces_a_narrow_band_line():
+    n_samples = 4000
+    sampling = 25e-9
+    times = np.arange(n_samples) * sampling
+    rng = np.random.default_rng(0)
+    waveform = 5 * np.sin(2 * np.pi * 1e6 * times) + rng.normal(0, 0.1, n_samples)
+
+    filtered = remove_spectral_lines(waveform)
+
+    assert filtered.shape == waveform.shape
+    assert abs(np.fft.rfft(filtered)[100]) < abs(np.fft.rfft(waveform)[100]) / 2
+
+
+def test_lowpass_filter_removes_frequencies_above_cutoff():
+    n_samples = 2000
+    sampling = 25e-9
+    times = np.arange(n_samples) * sampling
+    low_frequency = np.sin(2 * np.pi * 1e6 * times)
+    waveform = low_frequency + 0.5 * np.sin(2 * np.pi * 8e6 * times)
+
+    filtered = lowpass_filter(waveform, cutoff=3e6, sampling=sampling)
+
+    np.testing.assert_allclose(filtered, low_frequency, atol=1e-12)
+
 
 def _create_dummy_conf_with_event_range(value):
     return Namespace(event_range = value)

@@ -20,6 +20,8 @@ from typing          import Optional
 import tables as tb
 import numpy  as np
 import pandas as pd
+from scipy.ndimage import maximum_filter1d
+
 import warnings
 import math
 import os
@@ -879,16 +881,74 @@ def build_pmap_dual_gain(detector_db, run_number, pmt_samp_wid, sipm_samp_wid,
 
     return build_pmap
 
-def baseline_subtractor(n_baseline):
+def baseline_subtractor(n_baseline, exclude_value=None):
     def subtract_baseline(rwf):
-        return -csf.subtract_baseline_n(rwf, n_baseline)
+        return -csf.subtract_baseline_n(rwf, n_baseline, exclude_value=exclude_value)
     return subtract_baseline
 
 
-def baseline_subtractor_zs(n_baseline, n_rms):
+def baseline_subtractor_zs(n_baseline, n_rms, filter_fn=None):
     def subtract_baseline_zs(rwf):
-        return csf.subtract_mean_and_zero_suppress(rwf, n_baseline, n_rms)
+        return csf.subtract_mode_and_zero_suppress(rwf,
+                                                   n_baseline,
+                                                   n_rms,
+                                                   exclude_value=4095,
+                                                   filter_fn=filter_fn)
     return subtract_baseline_zs
+
+
+def remove_spectral_lines(wfs, threshold=20, block=200, pad=2):
+    """
+    Reduce narrow-band spectral lines while preserving the waveform shape.
+    """
+    wfs = np.asarray(wfs, dtype=np.float64)
+    one_d = wfs.ndim == 1
+    wfs = np.atleast_2d(wfs)
+    spectra = np.fft.rfft(wfs, axis=1)
+    power = spectra.real ** 2 + spectra.imag ** 2
+
+    nbins = power.shape[1]
+    nblocks = max(1, nbins // block)
+    block = nbins // nblocks
+    medians = np.median(power[:, :nblocks * block].reshape(len(power), nblocks, block), axis=2)
+    centres = (np.arange(nblocks) + 0.5) * block
+    floor = np.stack([np.interp(np.arange(nbins), centres, median) for median in medians])
+
+    lines = power > threshold * floor
+    lines[:, 0] = False
+    if pad > 0:
+        lines = maximum_filter1d(lines.view(np.uint8),
+                                 2 * pad + 1,
+                                 axis=1).astype(bool)
+
+    spectra[lines] *= np.sqrt(floor[lines] /
+                              np.maximum(power[lines], np.finfo(float).tiny))
+    filtered = np.fft.irfft(spectra, n=wfs.shape[1], axis=1)
+    return filtered[0] if one_d else filtered
+
+
+def lowpass_filter(wfs, cutoff=3e6, sampling=25e-9):
+    """
+    Remove frequency components above cutoff, retaining the waveform shape.
+    """
+    wfs = np.asarray(wfs, dtype=np.float64)
+    n = wfs.shape[-1]
+    spectra = np.fft.rfft(wfs, axis=-1)
+    freqs = np.fft.rfftfreq(n, d=sampling)
+    spectra[..., freqs > cutoff] = 0
+    return np.fft.irfft(spectra, n=n, axis=-1)
+
+
+def fiber_hg_noise_filter(samp_wid, cutoff_freq_MHz=3):
+    """Return the notebook's spectral-line and low-pass filter for HG waveforms."""
+    sampling = samp_wid / units.second
+
+    def filter_wfs(wfs):
+        filtered = remove_spectral_lines(wfs, threshold=20, block=200, pad=2)
+        return lowpass_filter(filtered,
+                              cutoff=cutoff_freq_MHz * 1e6,
+                              sampling=sampling)
+    return filter_wfs
 
 
 def fourier_filter(samp_wid, cutoff_freq_MHz):

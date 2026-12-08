@@ -24,7 +24,7 @@ def scipy_mode(x, axis=0):
     return m
 
 
-def mode(wfs, axis=0):
+def mode(wfs, axis=0, exclude_value=None):
     """
     A fast calculation of the mode: it runs 10 times
     faster than the SciPy version but only applies to
@@ -32,6 +32,8 @@ def mode(wfs, axis=0):
     """
     def wf_mode(wf):
         positive = wf > 0
+        if exclude_value is not None:
+            positive &= wf != exclude_value
         return np.bincount(wf[positive]).argmax() if np.count_nonzero(positive) else 0
     return np.apply_along_axis(wf_mode, axis, wfs).astype(float)
 
@@ -55,7 +57,7 @@ mean   = zero_masked(np.ma.mean)
 
 def means  (wfs): return to_col_vector(mean  (wfs, axis=1))
 def medians(wfs): return to_col_vector(median(wfs, axis=1))
-def modes  (wfs): return to_col_vector(mode  (wfs, axis=1))
+def modes  (wfs, exclude_value=None): return to_col_vector(mode(wfs, axis=1, exclude_value=exclude_value))
 
 
 def binnedmodes(wfs, bin_size=64):
@@ -95,11 +97,55 @@ def subtract_baseline(wfs, *, bls_mode=BlsMode.mean):
         raise TypeError(f"Unrecognized baseline subtraction option: {bls_mode}")
 
 
-def subtract_baseline_n(wfs, n_baseline):
+def subtract_baseline_n(wfs, n_baseline, exclude_value=None):
     """
     Subtract per-sensor mode computed on the first n_baseline samples.
     """
-    return wfs - modes(wfs[:, :n_baseline])
+    return wfs - modes(wfs[:, :n_baseline], exclude_value=exclude_value)
+
+
+def subtract_mode_and_zero_suppress(wfs, n_baseline, n_rms, n_pad=3,
+                                    exclude_value=None, filter_fn=None):
+    """
+    Subtract the mode computed on the first n_baseline samples and
+    set to zero the samples below n_rms times the baseline RMS.
+    Excluded baseline values are omitted from both mode and RMS calculations.
+    If provided, filter_fn is applied after baseline subtraction and before
+    zero suppression.
+    The samples above threshold are padded by n_pad bins on each side.
+    The sign is inverted so that signals are positive.
+    """
+    baseline = wfs[:, :n_baseline]
+    baseline_mode = modes(baseline, exclude_value=exclude_value)
+    if exclude_value is None:
+        valid_baseline = np.ones(baseline.shape, dtype=bool)
+    else:
+        valid_baseline = baseline != exclude_value
+    n_valid = np.sum(valid_baseline, axis=1, keepdims=True)
+    bls = baseline_mode - wfs
+    if filter_fn is not None:
+        bls = filter_fn(bls)
+        filtered_baseline = bls[:, :n_baseline]
+        baseline_center = np.divide(
+            np.sum(np.where(valid_baseline, filtered_baseline, 0), axis=1, keepdims=True),
+            n_valid,
+            out=np.zeros_like(baseline_mode),
+            where=n_valid > 0)
+        residuals = np.where(valid_baseline, filtered_baseline - baseline_center, 0)
+    else:
+        residuals = np.where(valid_baseline, baseline - baseline_mode, 0)
+    variance = np.divide(np.sum(residuals ** 2, axis=1, keepdims=True),
+                         n_valid,
+                         out=np.zeros_like(baseline_mode),
+                         where=n_valid > 0)
+    rms = np.sqrt(variance)
+    above = bls > n_rms * rms
+    padded = ndimage.maximum_filter1d(above.astype(np.uint8),
+                                      size=2 * n_pad + 1,
+                                      axis=1,
+                                      mode="constant",
+                                      cval=0) > 0
+    return np.where(padded, bls, 0)
 
 
 def subtract_mean_and_zero_suppress(wfs, n_baseline, n_rms, n_pad=3):

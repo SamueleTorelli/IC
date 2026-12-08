@@ -14,7 +14,7 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 from invisible_cities.cities.components import build_pmap_dual_gain
-from invisible_cities.cities.components import fourier_filter
+from invisible_cities.cities.components import fiber_hg_noise_filter
 from invisible_cities.cities.components import calibrate_fibers_hg
 from invisible_cities.cities.components import calibrate_fibers_lg
 from invisible_cities.cities.components import get_actual_sipm_thr
@@ -24,8 +24,8 @@ from invisible_cities.cities.components import zero_suppress_wfs_lg
 from invisible_cities.calib.calib_sensors_functions import mask_sensors
 from invisible_cities.calib.calib_sensors_functions import subtract_baseline_and_calibrate
 from invisible_cities.calib.calib_sensors_functions import binnedmodes
-from invisible_cities.calib.calib_sensors_functions import means
-from invisible_cities.calib.calib_sensors_functions import subtract_mean_and_zero_suppress
+from invisible_cities.calib.calib_sensors_functions import subtract_baseline_n
+from invisible_cities.calib.calib_sensors_functions import subtract_mode_and_zero_suppress
 from invisible_cities.calib.calib_sensors_functions import modes
 from invisible_cities.database import load_db
 from invisible_cities.core import system_of_units as units
@@ -944,15 +944,16 @@ def overlay_plot(t_us, a, b, title, name_a, name_b, y_title):
 def baseline_diagnostic_plot(t_us, waveform, n_baseline, title, bin_size=None, n_rms=None):
     baseline_n = min(int(n_baseline), len(waveform))
     baseline_samples = np.asarray(waveform[:baseline_n])
-    baseline_mode = float(means(baseline_samples[np.newaxis, :])[0])
-    baseline_rms = float(np.sqrt(np.mean((baseline_samples - baseline_mode) ** 2)))
-    baseline_label = "mean"
+    baseline_mode = float(modes(baseline_samples[np.newaxis, :], exclude_value=4095)[0])
+    unsaturated_samples = baseline_samples[baseline_samples != 4095]
+    baseline_rms = float(np.sqrt(np.mean((unsaturated_samples - baseline_mode) ** 2))) if unsaturated_samples.size else 0
+    baseline_label = "mode"
     if bin_size is None:
         distribution_samples = baseline_samples
-        distribution_title = "Distribution of baseline samples; mean marked"
+        distribution_title = "Distribution of baseline samples; mode marked"
     else:
         distribution_samples = (baseline_samples // int(bin_size)) * int(bin_size)
-        distribution_title = f"Distribution of baseline samples (bin size {int(bin_size)}); mean marked"
+        distribution_title = f"Distribution of baseline samples (bin size {int(bin_size)}); mode marked"
     if n_rms is not None:
         title = f"{title} | RMS = {baseline_rms:.2f}"
     baseline_times = np.asarray(t_us[:baseline_n])
@@ -998,7 +999,7 @@ def baseline_diagnostic_plot(t_us, waveform, n_baseline, title, bin_size=None, n
             y=zs_threshold,
             line_dash="dot",
             line_color="#2a9d8f",
-            annotation_text=f"zero-suppression: mean - {n_rms:g}·RMS = {zs_threshold:.1f}",
+            annotation_text=f"zero-suppression: mode - {n_rms:g}·RMS = {zs_threshold:.1f}",
             annotation_position="bottom right",
             row=1,
             col=1,
@@ -1294,8 +1295,15 @@ def main():
 
         t_us = np.arange(n_samples) * float(fiber_samp_wid) * 1e-3
 
-        bsfiber_hg = subtract_mean_and_zero_suppress(fiber_hg_raw, int(n_baseline), float(n_rms))
-        bsfiber_lg = -(fiber_lg_raw - means(fiber_lg_raw[:, :int(n_baseline)]))
+        apply_hg_noise_filter = fiber_hg_noise_filter(
+            float(fiber_samp_wid), float(fiber_cutoff_mhz))
+        baseline_subtracted_hg = -subtract_baseline_n(
+            fiber_hg_raw, int(n_baseline), exclude_value=4095)
+        bsfiber_hg = subtract_mode_and_zero_suppress(
+            fiber_hg_raw, int(n_baseline), float(n_rms), exclude_value=4095,
+            filter_fn=apply_hg_noise_filter)
+        bsfiber_lg = -subtract_baseline_n(
+            fiber_lg_raw, int(n_baseline), exclude_value=4095)
 
         fiber_active = np.ones(int(n_fibers), dtype=bool)
         if excluded_fiber_channels:
@@ -1303,14 +1311,10 @@ def main():
         masked_bsfiber_hg = mask_sensors(bsfiber_hg, fiber_active)
         masked_bsfiber_lg = mask_sensors(bsfiber_lg, fiber_active)
 
-        apply_fourier_filter = fourier_filter(float(fiber_samp_wid), float(fiber_cutoff_mhz))
-        bsffiber_hg = apply_fourier_filter(masked_bsfiber_hg)
-        bsffiber_lg = apply_fourier_filter(masked_bsfiber_lg)
-
         cal_hg = calibrate_fibers_hg(detector_db, int(run_number), int(n_maw_s1))
         cal_lg = calibrate_fibers_lg(detector_db, int(run_number), int(n_maw_s2))
-        cbsfiber_hg_maw, cbsfiber_hg_sum_maw = cal_hg(bsffiber_hg)
-        cbsfiber_lg_maw, cbsfiber_lg_sum_maw = cal_lg(bsffiber_lg)
+        cbsfiber_hg_maw, cbsfiber_hg_sum_maw = cal_hg(masked_bsfiber_hg)
+        cbsfiber_lg_maw, cbsfiber_lg_sum_maw = cal_lg(masked_bsfiber_lg)
 
         zs_hg = zero_suppress_wfs_hg(float(thr_csum_s1))
         zs_lg = zero_suppress_wfs_lg(float(thr_csum_s2))
@@ -1428,7 +1432,7 @@ def main():
                 t_us,
                 fiber_hg_raw[fiber_ch],
                 int(n_baseline),
-                f"HG baseline diagnostic (mean): channel {fiber_ch}",
+                f"HG baseline diagnostic (mode): channel {fiber_ch}",
                 bin_size=64,
                 n_rms=float(n_rms),
             ),
@@ -1440,7 +1444,7 @@ def main():
                 t_us,
                 fiber_lg_raw[fiber_ch],
                 int(n_baseline),
-                f"LG baseline diagnostic (mean): channel {fiber_ch}",
+                f"LG baseline diagnostic (mode): channel {fiber_ch}",
             ),
             use_container_width=True,
         )
@@ -1450,11 +1454,11 @@ def main():
         st.plotly_chart(
             overlay_plot(
                 t_us,
+                baseline_subtracted_hg[fiber_ch],
                 bsfiber_hg[fiber_ch],
-                bsffiber_hg[fiber_ch],
-                "HG: before vs after Fourier filter",
-                "before",
-                "after",
+                "HG: filtering before zero suppression",
+                "baseline-subtracted",
+                "filtered and zero-suppressed",
                 "ADC",
             ),
             use_container_width=True,
@@ -1463,11 +1467,11 @@ def main():
         st.plotly_chart(
             overlay_plot(
                 t_us,
+                fiber_lg_raw[fiber_ch],
                 bsfiber_lg[fiber_ch],
-                bsffiber_lg[fiber_ch],
-                "LG: before vs after Fourier filter",
-                "before",
-                "after",
+                "LG: raw vs baseline-subtracted (no filter)",
+                "raw ADC",
+                "baseline-subtracted",
                 "ADC",
             ),
             use_container_width=True,
@@ -1478,10 +1482,10 @@ def main():
         st.plotly_chart(
             overlay_plot(
                 t_us,
-                bsffiber_hg[fiber_ch],
+                masked_bsfiber_hg[fiber_ch],
                 cbsfiber_hg_maw[fiber_ch],
-                "HG: filtered ADC vs calibrated MAW",
-                "filtered ADC",
+                "HG: filtered and zero-suppressed ADC vs calibrated MAW",
+                "filtered and zero-suppressed ADC",
                 "calibrated MAW (pes)",
                 "value",
             ),
@@ -1491,10 +1495,10 @@ def main():
         st.plotly_chart(
             overlay_plot(
                 t_us,
-                bsffiber_lg[fiber_ch],
+                masked_bsfiber_lg[fiber_ch],
                 cbsfiber_lg_maw[fiber_ch],
-                "LG: filtered ADC vs calibrated MAW",
-                "filtered ADC",
+                "LG: baseline-subtracted ADC vs calibrated MAW",
+                "baseline-subtracted ADC",
                 "calibrated MAW (pes)",
                 "value",
             ),
